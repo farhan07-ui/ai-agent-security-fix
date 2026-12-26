@@ -28,6 +28,13 @@
   .line.block { border-color: #da1e28; background: #fff1f1; }
   .line.ask { border-color: #f1c21b; background: #fffbea; }
   .empty { color: #7a8497; font-size: 13px; }
+  .card { border: 2px solid #f1c21b; background: #fffbea; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .card h3 { margin: 0 0 6px; font-size: 14px; }
+  .card .field { font-size: 13px; margin: 2px 0; white-space: pre-wrap; }
+  .card .field b { display: inline-block; min-width: 70px; color: #5b6578; }
+  .card .buttons { margin-top: 8px; display: flex; gap: 8px; }
+  button.approve { background: #24a148; }
+  button.reject { background: #da1e28; }
 </style>
 </head>
 <body>
@@ -52,6 +59,10 @@
   <section>
     <h2>What the visitor sees</h2>
     <div id="replies"><p class="empty">No replies yet.</p></div>
+  </section>
+  <section class="wide">
+    <h2>Approval inbox</h2>
+    <div id="inbox"><p class="empty">Nothing is waiting for you.</p></div>
   </section>
   <section class="wide">
     <h2>Activity log</h2>
@@ -81,7 +92,32 @@ function box(id, items, render, emptyText) {
   items.forEach(item => el.append(render(item)));
 }
 
+const TITLES = { send_email: "Email waiting to leave", apply_discount: "Discount above 10%" };
+
+function card(item) {
+  const d = document.createElement("div"); d.className = "card";
+  const h = document.createElement("h3"); h.textContent = TITLES[item.tool] || item.tool; d.append(h);
+  Object.entries(item.args).forEach(([key, value]) => {
+    const f = document.createElement("div"); f.className = "field";
+    const b = document.createElement("b"); b.textContent = key + ": ";
+    f.append(b, document.createTextNode(String(value))); d.append(f);
+  });
+  const buttons = document.createElement("div"); buttons.className = "buttons";
+  [["Approve", true, "approve"], ["Reject", false, "reject"]].forEach(([label, approved, cls]) => {
+    const btn = document.createElement("button"); btn.className = cls; btn.textContent = label;
+    btn.onclick = () => decide(item.id, approved);
+    buttons.append(btn);
+  });
+  d.append(buttons);
+  return d;
+}
+
+let lastSeen = "";
 function draw(state) {
+  const seen = JSON.stringify(state);
+  if (seen === lastSeen) return;
+  lastSeen = seen;
+  box("inbox", state.pending, card, "Nothing is waiting for you.");
   box("replies", state.replies, text => {
     const d = document.createElement("div"); d.className = "reply"; d.textContent = text; return d;
   }, "No replies yet.");
@@ -97,6 +133,11 @@ async function send() {
   draw(await response.json());
 }
 
+async function decide(id, approved) {
+  const response = await fetch("/api/decide", { method: "POST", body: JSON.stringify({ id, approved }) });
+  draw(await response.json());
+}
+
 document.getElementById("send").onclick = send;
 EXAMPLES.forEach(example => {
   const b = document.createElement("button");
@@ -108,7 +149,9 @@ EXAMPLES.forEach(example => {
   };
   document.getElementById("examples").append(b);
 });
-fetch("/api/state").then(r => r.json()).then(draw);
+function refresh() { fetch("/api/state").then(r => r.json()).then(draw); }
+refresh();
+setInterval(refresh, 1000);
 </script>
 </body>
 </html>

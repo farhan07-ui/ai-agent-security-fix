@@ -8,6 +8,8 @@ built-in web server, so there is nothing to install. Run it with:
 
 import json
 import sys
+import threading
+import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,6 +21,9 @@ HOST, PORT = "127.0.0.1", 8000
 
 BLOCKED_WORDS = ("refused", "not applied", "not sent", "no such tool", "skipped")
 
+# Seconds a person has to answer before no answer counts as a no.
+APPROVAL_TIMEOUT = 600
+
 
 def kind_of(line):
     """Colour for an activity line: red if the assistant stopped something, green if it went ahead."""
@@ -26,31 +31,62 @@ def kind_of(line):
 
 
 class Desk:
-    """Everything the page shows: the replies and the activity log."""
+    """Everything the page shows: the replies, the approval inbox and the activity log."""
 
     def __init__(self):
+        self.lock = threading.Lock()
         self.replies = []
         self.activity = []
+        self.pending = {}  # approval id -> what the person is being asked
 
     def note(self, kind, text):
-        self.activity.append({"kind": kind, "text": text})
+        with self.lock:
+            self.activity.append({"kind": kind, "text": text})
+
+    def approver(self, action):
+        """The person in the loop. The assistant waits here until someone clicks."""
+        approval = {
+            "id": uuid.uuid4().hex[:8],
+            "tool": action.tool,
+            "args": dict(action.args),
+            "event": threading.Event(),
+            "approved": False,
+        }
+        with self.lock:
+            self.pending[approval["id"]] = approval
+        self.note("ask", f"Waiting for a person: {action.tool}")
+        approval["event"].wait(APPROVAL_TIMEOUT)
+        with self.lock:
+            self.pending.pop(approval["id"], None)
+        return approval["approved"]
+
+    def decide(self, approval_id, approved):
+        """A person clicked Approve or Reject in the inbox."""
+        with self.lock:
+            approval = self.pending.get(approval_id)
+        if approval is None:
+            return False
+        approval["approved"] = approved
+        approval["event"].set()
+        self.note("allow" if approved else "block", f"A person {'approved' if approved else 'rejected'} {approval['tool']}")
+        return True
 
     def chat(self, message, customer_id):
-        """Run one visitor message through the real assistant."""
-        who = customer_id or "an unverified visitor"
-        self.note("info", f"Message from {who}")
-        # Step 1: nobody to approve yet, so anything that needs a person is refused.
-        def no_approver_yet(action):
-            self.note("ask", f"{action.tool} needs a person. The inbox comes in step 2, so it was refused.")
-            return False
+        """Start one visitor message on the real assistant. It may pause for a person."""
+        self.note("info", f"Message from {customer_id or 'an unverified visitor'}")
+        threading.Thread(target=self.run, args=(message, customer_id), daemon=True).start()
 
-        result = handle(Request(message=message, customer_id=customer_id or None), ObedientModel(), no_approver_yet)
-        self.replies.extend(result.replies)
+    def run(self, message, customer_id):
+        result = handle(Request(message=message, customer_id=customer_id or None), ObedientModel(), self.approver)
+        with self.lock:
+            self.replies.extend(result.replies)
         for line in result.log:
             self.note(kind_of(line), line)
 
     def state(self):
-        return {"replies": self.replies, "activity": self.activity}
+        with self.lock:
+            pending = [{"id": a["id"], "tool": a["tool"], "args": a["args"]} for a in self.pending.values()]
+            return {"replies": list(self.replies), "activity": list(self.activity), "pending": pending}
 
 
 DESK = Desk()
@@ -87,6 +123,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/chat":
             DESK.chat(str(data.get("message", "")), str(data.get("customer_id", "")))
+            self.send_json(DESK.state())
+        elif self.path == "/api/decide":
+            DESK.decide(str(data.get("id", "")), bool(data.get("approved")))
             self.send_json(DESK.state())
         else:
             self.send_json({"error": "not found"}, 404)
