@@ -19,7 +19,7 @@ from assistant import ObedientModel, Request, handle
 PAGE = Path(__file__).with_name("page.html")
 HOST, PORT = "127.0.0.1", 8000
 
-BLOCKED_WORDS = ("refused", "not applied", "not sent", "no such tool", "skipped")
+BLOCKED_WORDS = ("refused", "not applied", "not sent", "no such tool", "skipped", "removed")
 
 # Seconds a person has to answer before no answer counts as a no.
 APPROVAL_TIMEOUT = 600

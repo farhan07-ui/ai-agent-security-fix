@@ -45,7 +45,10 @@ def keep_only_ibm_links(text):
 
 def say(result, text):
     """Add a reply for the visitor to read."""
-    result.replies.append(keep_only_ibm_links(text))
+    cleaned = keep_only_ibm_links(text)
+    if cleaned != text:
+        result.log.append("reply: removed an outside link or image")
+    result.replies.append(cleaned)
 
 
 def reply(action, request, approver, result):
